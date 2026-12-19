@@ -3288,6 +3288,120 @@ function tkSegs(d) {
   return '<div class="card"><details><summary style="cursor:pointer"><b>Segment used for each holding</b>' + tkI('segment') + '</summary><div class="tiny" style="margin:6px 0">Defaults are picked from the ticker and sector. To change one, put a JSON map in Config under tech_seg_map, for example {"MU":"SMH"}, then press Refresh data.</div>' + d.segments.map(function (s) { return '<div class="row"><div class="grow"><div class="t">' + esc(s.asset) + ' → ' + esc(s.segment) + '</div><div class="s">' + esc(s.source) + (s.ok ? '' : ' · no data collected yet for this ETF') + '</div></div></div>'; }).join('') + '</details></div>';
 }
 
+
+/* ---------- Dividend prompt: on opening the app, confirm dividends that should have arrived, one after another ---------- */
+var DV = { items: [], i: 0, paused: false, fetched: false, busy: false, meta: null };
+function dvCan() { return isAll() && can('trade_entry'); }
+function dvCheck(again) {
+  if (!dvCan() || DV.busy) return; DV.busy = true;
+  var done = function (d) {
+    DV.busy = false; d = d || { due: [], upcoming: [] }; S.divDue = d; S.dvN = (d.due || []).length; drawBell();
+    if (S.dvN && !DV.paused && !$('#dvov')) dvOpen(0);
+    var ac = $('#dvac'); if (ac) ac.outerHTML = dvAlertsCard();
+  };
+  S.pfQuiet = true;
+  api('div_due').then(function (d) {
+    if (d && d.stale && !DV.fetched) { DV.fetched = true; S.pfQuiet = true; api('div_fetch').then(function () { DV.busy = false; dvCheck(again); }).catch(function () { done(d); }); return; }
+    done(d);
+  }).catch(function () { DV.busy = false; });
+}
+function dvMeta() { if (AE.meta) return Promise.resolve(AE.meta); if (DV.meta) return Promise.resolve(DV.meta); S.pfQuiet = true; return api('entry_meta').then(function (m) { DV.meta = m; return m; }); }
+function dvOpen(i) {
+  var list = (S.divDue && S.divDue.due) || []; if (!list.length) { dvClose(); return; }
+  DV.items = list.slice(); DV.i = Math.max(0, Math.min(i || 0, DV.items.length - 1));
+  dvMeta().then(function (m) { DV.meta = m; dvDraw(); }).catch(function (e) { toast(e.message); });
+}
+function dvClose() { var o = $('#dvov'); if (o) o.remove(); }
+function dvAcctSel(it) {
+  var m = DV.meta || { accounts: [] }; return '<select id="dvac2">' + m.accounts.map(function (a) { return '<option value="' + esc(a.id) + '"' + (a.id === it.acct ? ' selected' : '') + '>' + esc(a.broker + ' · ' + a.id + ' (' + a.ccy + ')') + '</option>'; }).join('') + '</select>';
+}
+function dvDraw() {
+  var it = DV.items[DV.i]; if (!it) { dvClose(); return; } var n = DV.items.length, o = $('#dvov');
+  if (!o) { o = document.createElement('div'); o.id = 'dvov'; o.style.cssText = 'position:fixed;inset:0;z-index:39;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:14px;overflow-y:auto'; document.body.appendChild(o); }
+  var dots = ''; for (var k = 0; k < n; k++) dots += '<span style="display:inline-block;width:' + (k === DV.i ? 18 : 7) + 'px;height:7px;border-radius:4px;margin-right:4px;background:' + (k < DV.i ? 'var(--acc)' : k === DV.i ? 'var(--acc)' : 'var(--line)') + ';opacity:' + (k < DV.i ? .5 : 1) + '"></span>';
+  var f = function (id, label, val, extra) { return '<label class="field" style="margin:0"><span>' + label + '</span><input id="' + id + '" value="' + esc(val) + '" ' + (extra || '') + ' oninput="dvEff()"></label>'; };
+  o.innerHTML = '<div style="background:var(--bg2);border:1px solid var(--line);border-radius:22px;width:100%;max-width:460px;padding:18px 16px 16px;box-shadow:var(--shadow)">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><div>' + dots + '</div><div class="tiny">' + (DV.i + 1) + ' of ' + n + '</div></div>'
+    + '<div class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Dividend to record</div>'
+    + '<div style="font-size:21px;font-weight:700;margin:2px 0 2px">' + esc(it.name) + '</div>'
+    + '<div class="tiny" style="margin-bottom:12px">Ex-date ' + dshort(it.exDate) + ' · expected in your account about ' + dshort(it.expected) + ' (' + esc(it.basis) + ')' + (it.overdueDays > 3 ? ' · ' + it.overdueDays + ' days ago' : '') + '</div>'
+    + '<label class="field"><span>Account</span>' + dvAcctSel(it) + '</label>'
+    + '<div class="grid2" style="gap:10px;margin-bottom:12px">'
+    + f('dvsh', 'Shares held at ex-date', it.shares, 'type="number" step="any" inputmode="decimal"') + f('dvps', 'Dividend per share (' + esc(it.ccy) + ')', it.perShare, 'type="number" step="any" inputmode="decimal"')
+    + f('dvgr', 'Gross amount (' + esc(it.ccy) + ')', it.gross, 'type="number" step="any" inputmode="decimal"') + f('dvtx', 'Tax withheld', it.tax, 'type="number" step="any" inputmode="decimal"')
+    + f('dvdt', 'Date credited', it.entryDate, 'type="date"') + '<div></div></div>'
+    + '<div class="tiny" id="dveff" style="margin-bottom:6px"></div>'
+    + '<div class="tiny" style="margin-bottom:10px">Tax shown is ' + pcp(it.taxPct, 1).replace('+', '') + ' of gross, taken from ' + esc(it.taxSource) + '. Change anything that differs from your broker statement.</div>'
+    + '<div class="err" id="dverr"></div>'
+    + '<div class="btns" style="margin-bottom:6px"><button class="btn" id="dvsave" onclick="dvSave()">Looks right, save</button></div>'
+    + '<div class="btns"><button class="btn ghost sm" onclick="dvSkip()">Not received / already counted</button><button class="btn ghost sm" onclick="dvPause()">Pause until next login</button></div></div>';
+  dvEff(true);
+}
+function dvEff(fromDraw) {
+  var it = DV.items[DV.i]; if (!it) return; var g = function (id) { return +($('#' + id) || {}).value || 0; };
+  if (!fromDraw) { var ch = document.activeElement && document.activeElement.id; if (ch === 'dvsh' || ch === 'dvps') { var gr = Math.round(g('dvsh') * g('dvps') * 100) / 100; if (gr > 0) { $('#dvgr').value = gr; $('#dvtx').value = Math.round(gr * it.taxPct) / 100; } } }
+  var gross = g('dvgr'), tax = g('dvtx'); $('#dveff').textContent = gross ? 'You should see ' + num(gross - tax, 2) + ' ' + it.ccy + ' arrive (gross ' + num(gross, 2) + ' less tax ' + num(tax, 2) + ')' : '';
+}
+function dvSave() {
+  var it = DV.items[DV.i], b = $('#dvsave'), m = DV.meta || { accounts: [] }, acct = $('#dvac2').value, ac = m.accounts.filter(function (a) { return a.id === acct; })[0] || {};
+  var sh = $('#dvsh').value, ps = $('#dvps').value, tax = $('#dvtx').value || 0, gross = $('#dvgr').value;
+  var p = { type: 'DIVIDEND', account_id: acct, asset_id: it.asset, amount: gross, date: $('#dvdt').value, tax: tax, quantity: sh, currency: it.ccy, sleeve: ac.sleeve || 'OWNER',
+    note: it.asset + ' dividend, ex-date ' + it.exDate + ', ' + sh + ' shares x ' + ps + '. Gross; tax withheld ' + tax + '. Confirmed in the dividend prompt.' };
+  $('#dverr').textContent = '';
+  var run = function (cd) { if (cd) p.confirmDup = true; busy(b, true); api('entry_create', p).then(function (r) { toast(r.message.replace(' The dashboard is updating in the background.', '')); clearCache(); AE.meta = null; dvNext(it); }).catch(function (e) { busy(b, false); if (/Possible duplicate/.test(e.message)) { if (confirm(e.message)) run(true); } else $('#dverr').textContent = e.message; }); };
+  run(false);
+}
+function dvNext(done) {
+  S.divDue.due = S.divDue.due.filter(function (x) { return x.key !== done.key; }); S.dvN = S.divDue.due.length; drawBell();
+  var rest = DV.items.filter(function (x) { return x.key !== done.key; }); DV.items = rest;
+  if (!rest.length) { dvClose(); toast('All dividends recorded'); S.force = true; if (S.tab === 'home' || S.tab === 'holdings') go(S.tab); var ac = $('#dvac'); if (ac) ac.outerHTML = dvAlertsCard(); return; }
+  if (DV.i >= rest.length) DV.i = rest.length - 1; dvDraw();
+}
+function dvSkip() {
+  var it = DV.items[DV.i]; if (!confirm('Mark this ' + it.asset + ' dividend as not received or already counted? You will not be asked about it again.')) return;
+  S.pfQuiet = true; api('div_skip', { key: it.key }).then(function (r) { toast(r.message); dvNext(it); }).catch(function (e) { $('#dverr').textContent = e.message; });
+}
+function dvPause() { DV.paused = true; dvClose(); toast('Paused. They wait in the bell (Alerts) and come back at your next login.'); }
+function dvAlertsCard() {
+  var d = S.divDue; if (!d) return '<span id="dvac"></span>';
+  var h = '<div class="card" id="dvac"><h3 style="margin-top:0">Dividends to record</h3>';
+  if ((d.due || []).length) h += d.due.map(function (it, k) { return '<div class="row"><div class="grow"><div class="t">' + esc(it.asset) + ' · ' + num(it.gross, 2) + ' ' + esc(it.ccy) + ' gross</div><div class="s">Ex-date ' + dshort(it.exDate) + ' · expected ' + dshort(it.expected) + ' · ' + num(it.shares, 2) + ' shares</div></div><button class="btn sm" onclick="dvOpen(' + k + ')">Review</button></div>'; }).join('');
+  else h += '<div class="tiny">Nothing waiting.</div>';
+  if ((d.upcoming || []).length) h += '<div class="tiny" style="margin-top:8px">Coming up: ' + d.upcoming.map(function (it) { return esc(it.asset) + ' (asks on ' + dshort(it.dueOn) + ')'; }).join(', ') + '</div>';
+  return h + '<div class="btns" style="margin-top:10px"><button class="btn ghost sm" onclick="dvReport()">Check every dividend since the start date</button></div></div>';
+}
+var DVR_LAB = { MATCHED: ['Matched', 'var(--pos)'], DIFFERS: ['Amount differs', 'var(--warn)'], DUE: ['Missing', 'var(--neg)'], UPCOMING: ['Not due yet', 'var(--tx3)'], SKIPPED: ['Skipped by you', 'var(--tx3)'] };
+function dvReport() {
+  S.pfQuiet = false; api('div_report').then(function (r) { S.divRep = r; dvRepDraw(r); }).catch(function (e) { toast(e.message); });
+}
+function dvRepDraw(r) {
+  var c = r.counts || {}, chip = function (k, n) { return n ? '<span style="display:inline-block;margin:0 6px 6px 0;padding:4px 10px;border-radius:12px;background:var(--card2);font-size:13px"><b style="color:' + DVR_LAB[k][1] + '">' + n + '</b> ' + DVR_LAB[k][0].toLowerCase() + '</span>' : ''; };
+  var h = '<h3 style="margin:4px 0 2px">Dividend check</h3><div class="tiny" style="margin-bottom:10px">Dividends expected on or after ' + (r.start ? dshort(r.start) : 'the look-back date') + ', compared with what is in your ledger. This only reads: nothing is changed.</div>'
+    + '<div>' + chip('DUE', c.DUE) + chip('DIFFERS', c.DIFFERS) + chip('MATCHED', c.MATCHED) + chip('UPCOMING', c.UPCOMING) + chip('SKIPPED', c.SKIPPED) + (r.extras.length ? '<span style="display:inline-block;margin:0 6px 6px 0;padding:4px 10px;border-radius:12px;background:var(--card2);font-size:13px"><b style="color:var(--warn)">' + r.extras.length + '</b> extra in ledger</span>' : '') + '</div>';
+  var tot = (r.totals || []).filter(function (t) { return t.expected || t.logged; });
+  if (tot.length) h += '<div class="tiny" style="margin-bottom:8px">' + tot.map(function (t) { return 'Recorded ' + num(t.logged, 2) + ' of ' + num(t.expected, 2) + ' ' + esc(t.ccy) + ' expected (gross)'; }).join(' · ') + '</div>';
+  var order = { DUE: 0, DIFFERS: 1, UPCOMING: 3, SKIPPED: 4, MATCHED: 5 }, rows = (r.rows || []).slice().sort(function (a, b) { return (order[a.status] - order[b.status]) || (a.expected < b.expected ? -1 : 1); });
+  var dueKeys = ((S.divDue && S.divDue.due) || []).map(function (x) { return x.key; });
+  h += rows.map(function (x) {
+    var L = DVR_LAB[x.status], right = '';
+    if (x.status === 'DUE') { var k = dueKeys.indexOf(x.key); right = k >= 0 ? '<button class="btn sm" onclick="closeSheet();dvOpen(' + k + ')">Record</button>' : ''; }
+    var line2 = 'Ex-date ' + dshort(x.exDate) + ' · expected ' + dshort(x.expected) + ' · ' + num(x.shares, 2) + ' sh × ' + num(x.perShare, 4) + ' = ' + num(x.gross, 2) + ' ' + esc(x.ccy);
+    if (x.logged) line2 += '<br>Recorded ' + num(x.logged.gross, 2) + ' on ' + dshort(x.logged.date) + ' (' + esc(x.logged.txn) + ')' + (x.status === 'DIFFERS' ? ' · <b style="color:var(--warn)">' + (x.diffPct > 0 ? '+' : '') + num(x.diffPct, 1) + '% vs expected</b>. Check shares, amount or currency in that entry.' : '');
+    return '<div class="row" style="align-items:flex-start"><div class="grow"><div class="t">' + esc(x.asset) + ' <span style="font-size:12px;font-weight:600;color:' + L[1] + '">' + L[0] + '</span></div><div class="s" style="white-space:normal">' + line2 + '</div></div>' + right + '</div>';
+  }).join('');
+  if (r.extras.length) h += '<h3 style="margin:14px 0 4px">In the ledger but not explained</h3>' + r.extras.map(function (x) { return '<div class="row"><div class="grow"><div class="t">' + esc(x.asset) + ' · ' + num(x.gross, 2) + ' on ' + dshort(x.date) + ' <span style="font-size:12px;font-weight:600;color:var(--warn)">' + (x.kind === 'POSSIBLE_DUPLICATE' ? 'Possible duplicate' : 'No dividend date found') + '</span></div><div class="s" style="white-space:normal">' + esc(x.txn) + (x.kind === 'POSSIBLE_DUPLICATE' ? ' sits close to ' + esc(x.twin) + ' for the same stock. If both are real, ignore this.' : ' has no matching dividend date on Yahoo. It may be a special or final dividend Yahoo does not list.') + '</div></div></div>'; }).join('');
+  h += '<div class="tiny" style="margin-top:10px">Older per-share amounts on Yahoo are adjusted for stock splits, so stocks that split in this period can show a false difference.</div>';
+  sheet(h);
+}
+(function () {
+  var _da = drawAlerts; drawAlerts = function (d) { _da(d); var m = $('#main'); if (m && dvCan()) { if (S.divDue) m.insertAdjacentHTML('afterbegin', dvAlertsCard()); dvRefreshQuiet(); } };
+  var _bell = bellHtml, _db = drawBell;
+  bellHtml = function () { var u = S.unread; S.unread = (u || 0) + (S.dvN || 0); var h = _bell(); S.unread = u; return h; };
+  drawBell = function () { var u = S.unread; S.unread = (u || 0) + (S.dvN || 0); _db(); S.unread = u; };
+  var _st = start; start = function (first) { _st(first); if (dvCan()) setTimeout(function () { dvCheck(false); }, 2500); };
+})();
+function dvRefreshQuiet() { if (!dvCan()) return; S.pfQuiet = true; api('div_due').then(function (d) { S.divDue = d; S.dvN = (d.due || []).length; drawBell(); var ac = $('#dvac'); var h = dvAlertsCard(); if (ac) ac.outerHTML = h; else if ($('#main') && S.stack.length && S.stack[S.stack.length - 1].name === 'alerts') $('#main').insertAdjacentHTML('afterbegin', h); }).catch(function () {}); }
+
 </script>
 </body>
 </html>
